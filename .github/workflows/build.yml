@@ -1,6 +1,7 @@
 name: Build APK
 on:
   push:
+    branches: [main, master]
   workflow_dispatch:
 permissions:
   contents: write
@@ -9,20 +10,50 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Unzip project
         run: unzip -q Orbit.zip
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+
+      - name: Prepare Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          echo "SDK at $SDK"
+          set +o pipefail
+          yes | "$SM" --licenses > /dev/null 2>&1 || true
+          "$SM" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+          echo "sdk.dir=$SDK" > Orbit/local.properties
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+
       - name: Build APK
         working-directory: Orbit
-        run: gradle assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
       - name: Publish APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "apk-${{ github.run_number }}" Orbit/app/build/outputs/apk/debug/app-debug.apk --title "Orbit APK" --notes "Download app-debug.apk and install it."
+
+      - name: Summarise errors
+        if: failure()
+        run: |
+          {
+            echo "### Build errors (screenshot this)"
+            echo '```'
+            if [ -f build.log ]; then
+              grep -E -A6 "^e: |What went wrong|error:|FAILURE:" build.log | head -60 || true
+            else
+              echo "Failed before the build started. Open the red step above."
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
